@@ -1,0 +1,361 @@
+buildscript {
+    dependencies {
+        classpath 'at.yawk.lz4:lz4-java:1.11.0'
+    }
+}
+
+plugins {
+    id 'multiloader-common'
+    id 'net.neoforged.moddev'
+}
+
+import net.jpountz.lz4.LZ4FrameInputStream
+import net.jpountz.lz4.LZ4FrameOutputStream
+import org.apache.tools.ant.taskdefs.condition.Os
+
+import java.nio.file.Files
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+def mac(arch) {
+    [triple: "${arch}-apple-darwin", suffix: "", arch: arch, os: "macos", ext: "dylib", lib: true]
+}
+
+def linux(arch) {
+    [triple: "${arch}-unknown-linux-gnu", suffix: ".2.17", arch: arch, os: "linux", ext: "so", lib: true]
+}
+
+def freebsd(arch) {
+    [triple: "${arch}-unknown-freebsd", suffix: "", arch: arch, os: "freebsd", ext: "so", lib: true]
+}
+
+def windows(arch) {
+    [triple: "${arch}-pc-windows-msvc", suffix: "", arch: arch, os: "windows", ext: "dll", lib: false]
+}
+
+def androidArm64() {
+    // Android uses Bionic, so it must not reuse the glibc-linked Linux AArch64 binary.
+    [triple: "aarch64-linux-android", suffix: "", arch: "aarch64", os: "android", ext: "so", lib: true]
+}
+
+def supportedTargets = [
+        mac("x86_64"),
+        mac("aarch64"),
+        linux("x86_64"),
+        linux("aarch64"),
+        androidArm64(),
+        windows("x86_64"),
+        windows("aarch64"),
+//        freebsd("x86_64"),
+        // freebsd("aarch64"),
+]
+def pinnedRustVersion = 'nightly-2026-01-29'
+def rustRootDir = file("src/main/rust")
+def rustProjectDir = file("$rustRootDir/rapier")
+def nativesDir = file("src/main/resources/natives/sable_rapier")
+def cargoCacheDir = project.layout.buildDirectory.file("cargo").get().asFile
+def docker = Os.isFamily(Os.FAMILY_MAC) ? "/usr/local/bin/docker" : "docker"
+project.ext.androidNdkDir = System.getenv("ANDROID_NDK_HOME") ?: System.getenv("ANDROID_NDK_ROOT")
+def androidNdkDir = project.ext.androidNdkDir
+def xWinImage = 'sable-build-xwin'
+def zigbuildImage = 'sable-build-zigbuild'
+
+def baseDockerCommand = [
+        docker,
+        'run',
+        '--rm',
+        '-v',
+        "$rustRootDir:/io",
+        '-v',
+        "$cargoCacheDir/git:/usr/local/cargo/git",
+        '-v',
+        "$cargoCacheDir/registry:/usr/local/cargo/registry",
+        '-w',
+        '/io/rapier',
+]
+project.ext.baseDockerCommand = baseDockerCommand
+project.ext.zigbuildImage = zigbuildImage
+project.ext.zigbuildCargo = [baseDockerCommand, zigbuildImage, 'cargo'].flatten()
+project.ext.xWinCargo = [baseDockerCommand, xWinImage, 'cargo'].flatten()
+
+tasks.register('createContainersDirectory') {
+    doLast {
+        if (!cargoCacheDir.exists()) {
+            cargoCacheDir.mkdirs()
+        }
+    }
+}
+
+
+tasks.register('buildZigbuildImage', Exec) {
+    group = 'rust'
+    workingDir rustRootDir
+    commandLine docker, 'build', '-t', zigbuildImage, 'container/zigbuild', '--build-arg', "RUST_VERSION=${pinnedRustVersion}"
+    dependsOn createContainersDirectory
+}
+tasks.register('buildXWinImage', Exec) {
+    group = 'rust'
+    workingDir rustRootDir
+    commandLine docker, 'build', '-t', xWinImage, 'container/xwin', '--build-arg', "RUST_VERSION=${pinnedRustVersion}"
+    dependsOn createContainersDirectory
+}
+
+tasks.register('buildImages') {
+    group = 'rust'
+    dependsOn buildZigbuildImage, buildXWinImage
+}
+
+tasks.register('cleanRust', Exec) {
+    group = 'rust'
+    workingDir rustProjectDir
+    commandLine project.ext.zigbuildCargo
+    // only need to use zigbuild cargo since both containers share the same target folder
+    args 'clean'
+    dependsOn createContainersDirectory
+}
+
+def compileRustTaskName = { target ->
+    "compileRust-${target.os}-${target.arch}"
+}
+
+def commandLineForTarget(target) {
+    if (target.os == 'android') {
+        // The NDK is mounted into the build container. Use its API 21+ clang linker and
+        // Rust's Android target so the resulting library links against Bionic, not glibc.
+        def configuredNdkDir = project.ext.androidNdkDir
+        def ndkMount = configuredNdkDir ? new File(configuredNdkDir.toString()).canonicalPath : '/missing-android-ndk'
+        def androidDockerCommand = new ArrayList(project.ext.baseDockerCommand)
+        androidDockerCommand.addAll([
+                '-v', "${ndkMount}:/opt/android-ndk:ro",
+                '-e', 'CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=/opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang'
+        ])
+        return (androidDockerCommand + [project.ext.zigbuildImage, 'cargo', 'build', '--target', target.triple]).flatten()
+    } else if (target.triple.contains('msvc')) {
+        [project.ext.xWinCargo, 'xwin', 'build', '--target', target.triple + target.suffix].flatten()
+        // support meme platforms, this does nothing by default because the target is disabled
+    } else if (target.triple == 'aarch64-unknown-freebsd') {
+        [project.ext.zigbuildCargo, 'zigbuild', '-Z', 'build-std', '--target', target.triple + target.suffix].flatten()
+    } else {
+        [project.ext.zigbuildCargo, 'zigbuild', '--target', target.triple + target.suffix].flatten()
+    }
+}
+
+def nativesNameForTarget(target) {
+    "sable_rapier_${target.arch}_${target.os}.${target.ext}"
+}
+
+supportedTargets.forEach { target ->
+    tasks.register(compileRustTaskName(target), Exec) {
+        group = 'rust'
+        workingDir rustProjectDir
+        description = "Cross-compiles natives for the ${target.triple} target"
+        if (target.os == 'android') {
+            dependsOn buildZigbuildImage
+            doFirst {
+                def configuredNdkDir = project.ext.androidNdkDir
+                if (!configuredNdkDir || !new File(configuredNdkDir.toString()).isDirectory()) {
+                    throw new GradleException("Set ANDROID_NDK_HOME (or ANDROID_NDK_ROOT) to a Linux Android NDK installation to build Sable's Android native library")
+                }
+            }
+        }
+        def commands= commandLineForTarget(target)
+        commands.add('--release')
+        commandLine = commands
+    }
+}
+
+tasks.register('buildAndroidRustNative') {
+    group = 'build'
+    description = 'Builds and packages the Android ARM64 Rapier native while preserving existing desktop natives.'
+    dependsOn compileRustTaskName(androidArm64())
+    finalizedBy 'packAndroidRustNative'
+}
+
+tasks.register('packAndroidRustNative') {
+    group = 'rust'
+    description = 'Adds the Android ARM64 native to the existing bundled native archive.'
+    dependsOn compileRustTaskName(androidArm64())
+
+    doLast {
+        final String androidNativeName = nativesNameForTarget(androidArm64())
+        final File archiveFile = file("${nativesDir}/sable_rapier_binaries.zip.l4z")
+        final File nativeFile = file("${rustRootDir}/target/aarch64-linux-android/release/libsable_rapier.so")
+        final File stagedZip = file("${buildDir}/android-native/sable_rapier_binaries.zip")
+        final File compressedArchive = file("${archiveFile.absolutePath}.tmp")
+
+        if (!archiveFile.isFile() || !nativeFile.isFile()) {
+            throw new GradleException("Expected the existing native archive and Android native at ${nativeFile}")
+        }
+
+        stagedZip.parentFile.mkdirs()
+        new ZipOutputStream(new FileOutputStream(stagedZip)).withCloseable { output ->
+            new LZ4FrameInputStream(new FileInputStream(archiveFile)).withCloseable { lz4Input ->
+                new ZipInputStream(lz4Input).withCloseable { input ->
+                    ZipEntry entry
+                    while ((entry = input.getNextEntry()) != null) {
+                        if (entry.name != androidNativeName) {
+                            output.putNextEntry(new ZipEntry(entry.name))
+                            input.transferTo(output)
+                            output.closeEntry()
+                        }
+                    }
+                }
+            }
+            output.putNextEntry(new ZipEntry(androidNativeName))
+            Files.copy(nativeFile.toPath(), output)
+            output.closeEntry()
+        }
+
+        final byte[] zipBytes = Files.readAllBytes(stagedZip.toPath())
+        new FileOutputStream(compressedArchive).withCloseable { fileOutput ->
+            new LZ4FrameOutputStream(fileOutput, LZ4FrameOutputStream.BLOCKSIZE.SIZE_4MB, zipBytes.length, LZ4FrameOutputStream.FLG.Bits.BLOCK_INDEPENDENCE).withCloseable { lz4Output ->
+                lz4Output.write(zipBytes)
+            }
+        }
+        Files.move(compressedArchive.toPath(), archiveFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
+tasks.register("compileRustDev", Exec) {
+    group = 'rust'
+    workingDir rustProjectDir
+    description = "Compiles debug natives"
+    commandLine = [project.ext.zigbuildCargo, 'zigbuild'].flatten()
+}
+
+tasks.register('buildRustNatives') {
+    group = 'build'
+    description = 'Compiles all Rust natives and moves them to resources.'
+
+    dependsOn = supportedTargets.stream().map(compileRustTaskName).collect()
+    finalizedBy copyRustNatives
+}
+
+tasks.register('buildRustNativesDev') {
+    group = 'build'
+    description = 'Compiles all Rust natives and moves them to resources.'
+
+    dependsOn compileRustDev
+    finalizedBy copyRustNativesDev
+}
+
+tasks.register('copyRustNatives', Copy) {
+    group = 'rust'
+    into nativesDir
+    mustRunAfter(buildRustNatives)
+
+    supportedTargets.forEach { target ->
+        from(file("$rustRootDir/target/${target.triple}/release/${if (target.lib) { "lib" } else { "" }}sable_rapier.${target.ext}")) {
+            rename { nativesNameForTarget(target) }
+        }
+    }
+    finalizedBy packRustNatives
+}
+
+tasks.register('copyRustNativesDev', Copy) {
+    group = 'rust'
+    into nativesDir
+    mustRunAfter(buildRustNativesDev)
+
+    supportedTargets.forEach { target ->
+        var library = file("$rustRootDir/target/debug/${if (target.lib) { "lib" } else { "" }}sable_rapier.${target.ext}")
+        if (!library.exists()) return
+
+        from(library) {
+            rename { nativesNameForTarget(target) }
+        }
+    }
+    finalizedBy packRustNatives
+}
+tasks.register('packRustNatives', Zip) {
+    group = 'rust'
+    archiveFile.set file("${nativesDir}/sable_rapier_binaries.zip.l4z")
+    entryCompression = ZipEntryCompression.STORED
+    into nativesDir
+
+    mustRunAfter copyRustNatives, copyRustNativesDev
+    supportedTargets.forEach { target ->
+        var f = nativesNameForTarget(target)
+        // No, you can't use rename here in case you were wondering.
+        from(file("${nativesDir}/${f}")) { eachFile { setPath f } }
+    }
+    doLast {
+        byte[] bytes = Files.readAllBytes(getArchiveFile().get().asFile.toPath())
+        try (var f = new FileOutputStream(getArchiveFile().get().asFile)) {
+            try (var x = new LZ4FrameOutputStream(f, LZ4FrameOutputStream.BLOCKSIZE.SIZE_4MB, bytes.length, LZ4FrameOutputStream.FLG.Bits.BLOCK_INDEPENDENCE)) {
+                x.write(bytes)
+            }
+        }
+        supportedTargets.forEach { t ->
+            delete(file("${nativesDir}/${nativesNameForTarget(t)}"))
+        }
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+neoForge {
+    neoFormVersion = neo_form_version
+
+    parchment {
+        minecraftVersion = parchment_minecraft
+        mappingsVersion = parchment_version
+    }
+}
+
+configurations {
+    commonJava {
+        canBeResolved = false
+        canBeConsumed = true
+    }
+    commonResources {
+        canBeResolved = false
+        canBeConsumed = true
+    }
+}
+
+dependencies {
+    implementation "org.apache.maven:maven-artifact:3.8.5"
+
+    compileOnly(project(':common')) {
+        capabilities {
+            requireCapability "$group:$mod_id"
+        }
+    }
+
+    compileOnly "dev.ryanhcode.sable-companion:sable-companion-common-$minecraft_version:$sable_companion_version"
+
+    testImplementation platform('org.junit:junit-bom:6.0.0')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+jar {
+    manifest {
+        attributes(
+                'Specification-Title'   : mod_name,
+                'Specification-Vendor'  : mod_author,
+                'Specification-Version' : project.jar.archiveVersion,
+                'Implementation-Title'  : project.name,
+                'Implementation-Version': project.jar.archiveVersion,
+                'Implementation-Vendor' : mod_author,
+                'Built-On-Minecraft'    : minecraft_version,
+                'FMLModType': "GAMELIBRARY",
+                "Automatic-Module-Name": "sable_rapier"
+        )
+    }
+}
+
+artifacts {
+    commonJava sourceSets.main.java.sourceDirectories.singleFile
+    commonResources sourceSets.main.resources.sourceDirectories.singleFile
+}
+
+test {
+    useJUnitPlatform()
+}
