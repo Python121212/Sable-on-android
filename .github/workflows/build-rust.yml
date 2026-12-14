@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - arena/63058f6f-sable-on-android
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 concurrency:
