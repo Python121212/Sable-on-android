@@ -39,7 +39,22 @@ jobs:
         run: sdkmanager --install "ndk;27.2.12479018"
 
       - name: Build native libraries, including Android ARM64
-        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" ./gradlew --no-daemon sable_rapier:buildImages sable_rapier:buildRustNatives
+        shell: bash
+        run: |
+          set +e
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" ./gradlew --no-daemon sable_rapier:buildImages sable_rapier:buildRustNatives > native-build.log 2>&1
+          result=$?
+          if [ "$result" -ne 0 ]; then
+            tail -n 80 native-build.log > "$GITHUB_STEP_SUMMARY"
+            python3 - <<'PY'
+          from pathlib import Path
+          lines = Path('native-build.log').read_text(errors='replace').splitlines()[-80:]
+          message = chr(10).join(lines)
+          escaped = message.replace('%', '%25').replace(chr(13), '%0D').replace(chr(10), '%0A')
+          print(f'::error title=Native build log::{escaped}')
+          PY
+          fi
+          exit "$result"
 
       - name: Build and test the NeoForge mod
         run: ./gradlew --no-daemon :neoforge:build
