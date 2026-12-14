@@ -17,7 +17,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -66,3 +66,20 @@ jobs:
           path: neoforge/build/libs/*.jar
           if-no-files-found: error
           retention-days: 14
+
+      - name: Attach JAR to Android release
+        if: github.event_name == 'push' && github.event.head_commit.message == 'Publish Android ARM64 release artifact'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: android-v2.0.6-arm64
+        run: |
+          shopt -s nullglob
+          jars=(neoforge/build/libs/*.jar)
+          if [ ${#jars[@]} -eq 0 ]; then
+            echo "No NeoForge JAR was built" >&2
+            exit 1
+          fi
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
+          gh release upload "$RELEASE_TAG" "${jars[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
