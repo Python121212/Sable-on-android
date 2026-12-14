@@ -70,6 +70,8 @@ def baseDockerCommand = [
         '-w',
         '/io/rapier',
 ]
+project.ext.baseDockerCommand = baseDockerCommand
+project.ext.zigbuildImage = zigbuildImage
 project.ext.zigbuildCargo = [baseDockerCommand, zigbuildImage, 'cargo'].flatten()
 project.ext.xWinCargo = [baseDockerCommand, xWinImage, 'cargo'].flatten()
 
@@ -119,12 +121,12 @@ def commandLineForTarget(target) {
         // Rust's Android target so the resulting library links against Bionic, not glibc.
         def configuredNdkDir = project.ext.androidNdkDir
         def ndkMount = configuredNdkDir ? new File(configuredNdkDir.toString()).canonicalPath : '/missing-android-ndk'
-        def androidDockerCommand = new ArrayList(baseDockerCommand)
+        def androidDockerCommand = new ArrayList(project.ext.baseDockerCommand)
         androidDockerCommand.addAll([
                 '-v', "${ndkMount}:/opt/android-ndk:ro",
                 '-e', 'CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=/opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang'
         ])
-        return (androidDockerCommand + [zigbuildImage, 'cargo', 'build', '--target', target.triple]).flatten()
+        return (androidDockerCommand + [project.ext.zigbuildImage, 'cargo', 'build', '--target', target.triple]).flatten()
     } else if (target.triple.contains('msvc')) {
         [project.ext.xWinCargo, 'xwin', 'build', '--target', target.triple + target.suffix].flatten()
         // support meme platforms, this does nothing by default because the target is disabled
