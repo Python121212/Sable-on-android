@@ -42,7 +42,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" ./gradlew --no-daemon sable_rapier:buildImages sable_rapier:buildRustNatives > native-build.log 2>&1
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" ./gradlew --no-daemon sable_rapier:buildAndroidRustNative > native-build.log 2>&1
           result=$?
           if [ "$result" -ne 0 ]; then
             tail -n 80 native-build.log > "$GITHUB_STEP_SUMMARY"

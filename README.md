@@ -42,11 +42,11 @@ Join sable zone for development discussion: https://discord.gg/pnkzu2dtVA
 The Android native is built for Rust's `aarch64-linux-android` target and links against Android Bionic; it is deliberately separate from the glibc-linked Linux AArch64 native. On a Linux build host, install Android NDK 27.2.12479018, set `ANDROID_NDK_HOME` to that NDK directory, then build the native and NeoForge mod with:
 
 ```sh
-ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" ./gradlew sable_rapier:buildImages sable_rapier:buildRustNatives
+ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" ./gradlew sable_rapier:buildAndroidRustNative
 ./gradlew :neoforge:build
 ```
 
-Run the commands in order so the Android library is packaged before the mod JAR is built. The Gradle native task packages `sable_rapier_aarch64_android.so` alongside the desktop natives. At runtime, Android is detected from the Android environment/private temporary-directory properties. Sable extracts only its own Rapier library under `java.io.tmpdir/sable/natives`, which should be launcher app-private storage, rather than the shared `.minecraft` game directory. Desktop native extraction remains unchanged. Android support is currently limited to ARM64; runtime verification on Zalith is still required.
+Run the commands in order. The Android-only task builds with the NDK, then adds `sable_rapier_aarch64_android.so` to the existing native archive without rebuilding or replacing the desktop natives. At runtime, Android is detected from the Android environment/private temporary-directory properties. Sable extracts only its own Rapier library under `java.io.tmpdir/sable/natives`, which should be launcher app-private storage, rather than the shared `.minecraft` game directory. Desktop native extraction remains unchanged. Android support is currently limited to ARM64; runtime verification on Zalith is still required.
 
 ### Thanks
 

@@ -9,10 +9,16 @@ plugins {
     id 'net.neoforged.moddev'
 }
 
+import net.jpountz.lz4.LZ4FrameInputStream
 import net.jpountz.lz4.LZ4FrameOutputStream
 import org.apache.tools.ant.taskdefs.condition.Os
 
 import java.nio.file.Files
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 def mac(arch) {
     [triple: "${arch}-apple-darwin", suffix: "", arch: arch, os: "macos", ext: "dylib", lib: true]
@@ -147,6 +153,7 @@ supportedTargets.forEach { target ->
         workingDir rustProjectDir
         description = "Cross-compiles natives for the ${target.triple} target"
         if (target.os == 'android') {
+            dependsOn buildZigbuildImage
             doFirst {
                 def configuredNdkDir = project.ext.androidNdkDir
                 if (!configuredNdkDir || !new File(configuredNdkDir.toString()).isDirectory()) {
@@ -157,6 +164,58 @@ supportedTargets.forEach { target ->
         def commands= commandLineForTarget(target)
         commands.add('--release')
         commandLine = commands
+    }
+}
+
+tasks.register('buildAndroidRustNative') {
+    group = 'build'
+    description = 'Builds and packages the Android ARM64 Rapier native while preserving existing desktop natives.'
+    dependsOn compileRustTaskName(androidArm64())
+    finalizedBy 'packAndroidRustNative'
+}
+
+tasks.register('packAndroidRustNative') {
+    group = 'rust'
+    description = 'Adds the Android ARM64 native to the existing bundled native archive.'
+    dependsOn compileRustTaskName(androidArm64())
+
+    doLast {
+        final String androidNativeName = nativesNameForTarget(androidArm64())
+        final File archiveFile = file("${nativesDir}/sable_rapier_binaries.zip.l4z")
+        final File nativeFile = file("${rustRootDir}/rapier/target/aarch64-linux-android/release/libsable_rapier.so")
+        final File stagedZip = file("${buildDir}/android-native/sable_rapier_binaries.zip")
+        final File compressedArchive = file("${archiveFile.absolutePath}.tmp")
+
+        if (!archiveFile.isFile() || !nativeFile.isFile()) {
+            throw new GradleException("Expected the existing native archive and Android native at ${nativeFile}")
+        }
+
+        stagedZip.parentFile.mkdirs()
+        new ZipOutputStream(new FileOutputStream(stagedZip)).withCloseable { output ->
+            new LZ4FrameInputStream(new FileInputStream(archiveFile)).withCloseable { lz4Input ->
+                new ZipInputStream(lz4Input).withCloseable { input ->
+                    ZipEntry entry
+                    while ((entry = input.getNextEntry()) != null) {
+                        if (entry.name != androidNativeName) {
+                            output.putNextEntry(new ZipEntry(entry.name))
+                            input.transferTo(output)
+                            output.closeEntry()
+                        }
+                    }
+                }
+            }
+            output.putNextEntry(new ZipEntry(androidNativeName))
+            Files.copy(nativeFile.toPath(), output)
+            output.closeEntry()
+        }
+
+        final byte[] zipBytes = Files.readAllBytes(stagedZip.toPath())
+        new FileOutputStream(compressedArchive).withCloseable { fileOutput ->
+            new LZ4FrameOutputStream(fileOutput, LZ4FrameOutputStream.BLOCKSIZE.SIZE_4MB, zipBytes.length, LZ4FrameOutputStream.FLG.Bits.BLOCK_INDEPENDENCE).withCloseable { lz4Output ->
+                lz4Output.write(zipBytes)
+            }
+        }
+        Files.move(compressedArchive.toPath(), archiveFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
     }
 }
 
