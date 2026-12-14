@@ -68,7 +68,7 @@ jobs:
           retention-days: 14
 
       - name: Attach JAR to Android release
-        if: github.event_name == 'push' && github.event.head_commit.message == 'Publish Android ARM64 release artifact'
+        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Publish Android release artifact')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
