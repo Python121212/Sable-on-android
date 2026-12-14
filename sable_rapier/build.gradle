@@ -182,7 +182,7 @@ tasks.register('packAndroidRustNative') {
     doLast {
         final String androidNativeName = nativesNameForTarget(androidArm64())
         final File archiveFile = file("${nativesDir}/sable_rapier_binaries.zip.l4z")
-        final File nativeFile = file("${rustRootDir}/rapier/target/aarch64-linux-android/release/libsable_rapier.so")
+        final File nativeFile = file("${rustRootDir}/target/aarch64-linux-android/release/libsable_rapier.so")
         final File stagedZip = file("${buildDir}/android-native/sable_rapier_binaries.zip")
         final File compressedArchive = file("${archiveFile.absolutePath}.tmp")
 
