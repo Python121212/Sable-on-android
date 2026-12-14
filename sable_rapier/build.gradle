@@ -52,7 +52,8 @@ def rustProjectDir = file("$rustRootDir/rapier")
 def nativesDir = file("src/main/resources/natives/sable_rapier")
 def cargoCacheDir = project.layout.buildDirectory.file("cargo").get().asFile
 def docker = Os.isFamily(Os.FAMILY_MAC) ? "/usr/local/bin/docker" : "docker"
-def androidNdkDir = System.getenv("ANDROID_NDK_HOME") ?: System.getenv("ANDROID_NDK_ROOT")
+project.ext.androidNdkDir = System.getenv("ANDROID_NDK_HOME") ?: System.getenv("ANDROID_NDK_ROOT")
+def androidNdkDir = project.ext.androidNdkDir
 def xWinImage = 'sable-build-xwin'
 def zigbuildImage = 'sable-build-zigbuild'
 
@@ -116,7 +117,8 @@ def commandLineForTarget(target) {
     if (target.os == 'android') {
         // The NDK is mounted into the build container. Use its API 21+ clang linker and
         // Rust's Android target so the resulting library links against Bionic, not glibc.
-        def ndkMount = androidNdkDir ? new File(androidNdkDir).canonicalPath : '/missing-android-ndk'
+        def configuredNdkDir = project.ext.androidNdkDir
+        def ndkMount = configuredNdkDir ? new File(configuredNdkDir.toString()).canonicalPath : '/missing-android-ndk'
         def androidDockerCommand = new ArrayList(baseDockerCommand)
         androidDockerCommand.addAll([
                 '-v', "${ndkMount}:/opt/android-ndk:ro",
@@ -144,7 +146,8 @@ supportedTargets.forEach { target ->
         description = "Cross-compiles natives for the ${target.triple} target"
         if (target.os == 'android') {
             doFirst {
-                if (!androidNdkDir || !new File(androidNdkDir).isDirectory()) {
+                def configuredNdkDir = project.ext.androidNdkDir
+                if (!configuredNdkDir || !new File(configuredNdkDir.toString()).isDirectory()) {
                     throw new GradleException("Set ANDROID_NDK_HOME (or ANDROID_NDK_ROOT) to a Linux Android NDK installation to build Sable's Android native library")
                 }
             }
